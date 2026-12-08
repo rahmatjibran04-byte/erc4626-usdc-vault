@@ -196,10 +196,17 @@ contract USDCVault is ERC4626, Ownable, AccessControl, Pausable, ReentrancyGuard
     function setStrategy(IMockStrategy newStrategy) external onlyRole(CURATOR_ROLE) nonReentrant {
         if (address(newStrategy) == address(0)) revert ZeroStrategy();
         IMockStrategy oldStrategy = strategy;
+        // Harvest the old strategy first: its pending (unminted) yield would
+        // otherwise be lost, because totalAssets() only counts minted balance.
+        oldStrategy.accrueYield();
         uint256 inOld = oldStrategy.totalAssets();
         if (inOld > 0) {
             oldStrategy.withdraw(inOld);
         }
+        // Revoke the old strategy's infinite USDC allowance: without this, a
+        // compromised or malicious old strategy could still pull funds from
+        // this vault through transferFrom after migration.
+        IERC20(asset()).forceApprove(address(oldStrategy), 0);
         strategy = newStrategy;
         IERC20(asset()).forceApprove(address(newStrategy), type(uint256).max);
         uint256 balance = IERC20(asset()).balanceOf(address(this));
