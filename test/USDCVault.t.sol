@@ -254,4 +254,52 @@ contract USDCVaultTest is Test {
         uint256 harvested = vault.harvest();
         assertGt(harvested, 0);
     }
+
+    function test_ZeroRatePeriodDoesNotAccrueLater() public {
+        // Regression test (security review, 8 Des 2026): the old _accrueYield
+        // returned early at a 0% rate WITHOUT moving lastAccrued, so a later
+        // rate increase charged the new rate for the whole zero-rate window.
+        vm.prank(alice);
+        vault.deposit(10_000e6, alice);
+
+        strategy.setRate(0); // 0% for a year
+        vm.warp(block.timestamp + 365 days);
+        strategy.setRate(RATE_BPS); // back to 10%
+        vm.warp(block.timestamp + 365 days);
+        vault.harvest();
+
+        // Yield must be ~10% of ONE year (~1_000 USDC), not two (~2_000).
+        assertGe(vault.totalAssets(), 10_000e6 + 900e6);
+        assertLe(vault.totalAssets(), 10_000e6 + 1_100e6);
+    }
+
+    function test_StrategyMigrationKeepsPendingYield() public {
+        // Regression test (security review, 8 Des 2026): the old setStrategy
+        // read totalAssets() without harvesting first, so yield accrued but
+        // not yet minted was lost on migration.
+        vm.prank(alice);
+        vault.deposit(10_000e6, alice);
+        vm.warp(block.timestamp + 30 days);
+        // ~82.19 USDC of yield is pending but not yet harvested.
+
+        MockStrategy strategy2 = new MockStrategy(usdc, usdc, RATE_BPS);
+        strategy2.setVault(address(vault));
+        vault.setStrategy(strategy2);
+
+        // Migration harvests the old strategy first, so pending yield survives.
+        assertGe(vault.totalAssets(), 10_082_000_000);
+        assertLe(vault.totalAssets(), 10_083_000_000);
+    }
+
+    function test_OldStrategyAllowanceRevokedAfterMigration() public {
+        // Regression test (security review, 8 Des 2026): the old setStrategy
+        // left the old strategy's infinite USDC allowance in place, so a
+        // compromised old strategy could still pull funds after migration.
+        MockStrategy strategy2 = new MockStrategy(usdc, usdc, RATE_BPS);
+        strategy2.setVault(address(vault));
+        vault.setStrategy(strategy2);
+
+        assertEq(usdc.allowance(address(vault), address(strategy)), 0, "old strategy allowance revoked");
+        assertEq(usdc.allowance(address(vault), address(strategy2)), type(uint256).max);
+    }
 }
