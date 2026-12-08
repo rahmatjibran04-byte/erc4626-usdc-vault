@@ -86,10 +86,14 @@ contract MockStrategy is Ownable, IMockStrategy {
 
     function _accrueYield() internal returns (uint256 yield_) {
         uint256 elapsed = block.timestamp - lastAccrued;
-        if (elapsed == 0 || rateBps == 0) return 0;
+        if (elapsed == 0) return 0;
+        // Always move the clock forward, even at a 0% rate: otherwise the
+        // zero-rate window would later be charged at whatever rate is set
+        // next (the old code returned before updating lastAccrued).
+        lastAccrued = block.timestamp;
+        if (rateBps == 0) return 0;
         uint256 assets = asset.balanceOf(address(this));
         yield_ = (assets * rateBps * elapsed) / (365 days * 10_000);
-        lastAccrued = block.timestamp;
         if (yield_ > 0) {
             usdc.mint(address(this), yield_);
             emit YieldAccrued(yield_, asset.balanceOf(address(this)));
